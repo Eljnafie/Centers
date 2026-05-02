@@ -1,0 +1,96 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Auth profile for educators and children",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["educator", "child"] },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "createdAt"]
+    },
+    "ChildStats": {
+      "title": "ChildStats",
+      "description": "Child progression",
+      "type": "object",
+      "properties": {
+        "educatorId": { "type": "string" },
+        "name": { "type": "string" },
+        "nativeLanguage": { "type": "string" },
+        "targetLanguage": { "type": "string" },
+        "currentStageId": { "type": "string" },
+        "points": { "type": "number" },
+        "level": { "type": "number" },
+        "badges": { "type": "array" }
+      },
+      "required": ["educatorId", "name", "currentStageId", "points", "level"]
+    },
+    "Stage": {
+      "title": "Stage",
+      "description": "A learning stage",
+      "type": "object",
+      "properties": {
+        "educatorId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "orderIndex": { "type": "number" }
+      },
+      "required": ["title", "orderIndex"]
+    },
+    "Challenge": {
+      "title": "Challenge",
+      "description": "A single exercise within a stage template",
+      "type": "object",
+      "properties": {
+        "stageId": { "type": "string" },
+        "type": { "type": "string", "enum": ["translation", "listening", "vocabulary"] },
+        "prompt": { "type": "string" },
+        "basePoints": { "type": "number" },
+        "aiEstimatedCompletionTime": { "type": "number" },
+        "aiDifficulty": { "type": "string" }
+      },
+      "required": ["stageId", "type", "prompt", "basePoints"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "A single attempt by a child",
+      "type": "object",
+      "properties": {
+        "challengeId": { "type": "string" },
+        "stageId": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending_ai", "pending_educator", "approved", "rejected"] },
+        "nativeAnswer": { "type": "string" },
+        "translatedAnswer": { "type": "string" },
+        "aiSuggestedPoints": { "type": "number" },
+        "aiFeedback": { "type": "string" },
+        "awardedPoints": { "type": "number" },
+        "educatorFeedback": { "type": "string" }
+      },
+      "required": ["challengeId", "stageId", "status", "nativeAnswer"]
+    }
+  },
+  "firestore": {
+    "users/{userId}": {
+      "schema": { "$ref": "User" },
+      "description": "User profiles"
+    },
+    "children/{childId}": {
+      "schema": { "$ref": "ChildStats" },
+      "description": "Child specific progression data"
+    },
+    "stages/{stageId}": {
+      "schema": { "$ref": "Stage" },
+      "description": "Learning stages"
+    },
+    "challenges/{challengeId}": {
+      "schema": { "$ref": "Challenge" },
+      "description": "Challenge definitions"
+    },
+    "children/{childId}/submissions/{submissionId}": {
+      "schema": { "$ref": "Submission" },
+      "description": "Child's challenge submissions"
+    }
+  }
+}

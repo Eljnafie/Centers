@@ -1,0 +1,191 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} { allow read, write: if false; }
+
+    // Primitive Definition
+    function isValidId(id) { 
+        return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); 
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    
+    // Auth helpers
+    function isEducator() {
+      // NOTE: For strict security, educator status should be checked against the users collection.
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'educator';
+    }
+
+    // 1. Users Collection
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasOnly(['role', 'email', 'createdAt']) &&
+               data.role is string && (data.role == 'educator' || data.role == 'child') &&
+               (data.get('email', '') is string) &&
+               data.createdAt is timestamp;
+      }
+      
+      allow read: if isSignedIn() && request.auth.uid == userId;
+      // Allow user creation by themselves on sign up. Only basic role should be permitted, or require functions for safety.
+      // Easiest is to allow basic creation, but ideally handled via Cloud Functions.
+      allow create: if isSignedIn() && request.auth.uid == userId 
+                    && isValidUser(incoming()) 
+                    && incoming().createdAt == request.time;
+      allow update: if isSignedIn() && request.auth.uid == userId 
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['email']) 
+                    && incoming().email is string;
+    }
+
+    // 2. Children Collection
+    match /children/{childId} {
+      function isValidChild(data) {
+        return data.educatorId is string &&
+               data.name is string && data.name.size() > 0 &&
+               data.nativeLanguage is string &&
+               data.targetLanguage is string &&
+               data.currentStageId is string &&
+               data.points is number &&
+               data.level is number &&
+               data.badges is list && data.badges.size() <= 100;
+      }
+      
+      // Both educator and child can read
+      allow read: if isSignedIn() && 
+                  (childId == request.auth.uid || 
+                   (resource != null && resource.data.educatorId == request.auth.uid && isEducator()));
+                   
+      allow list: if isSignedIn() && resource != null && resource.data.educatorId == request.auth.uid;
+
+      allow create: if isEducator() 
+                    && isValidId(childId)
+                    && isValidChild(incoming())
+                    && incoming().educatorId == request.auth.uid
+                    && incoming().points == 0
+                    && incoming().level == 1;
+
+      // Allow educator to update progress
+      allow update: if isEducator() 
+                    && resource != null && resource.data.educatorId == request.auth.uid
+                    && isValidChild(incoming())
+                    && incoming().diff(resource.data).affectedKeys().hasAny(['currentStageId', 'points', 'level', 'badges', 'name', 'nativeLanguage', 'targetLanguage'])
+                    && incoming().educatorId == resource.data.educatorId; // Immortal field
+                    
+      allow delete: if isEducator() && resource != null && resource.data.educatorId == request.auth.uid;
+    }
+
+    // 3. Stages Collection
+    match /stages/{stageId} {
+      function isValidStage(data) {
+        return data.title is string && data.title.size() <= 100 &&
+               data.description is string && data.description.size() <= 500 &&
+               data.orderIndex is number &&
+               (data.get('educatorId', null) == null || data.educatorId is string);
+      }
+
+      // Any signed in user can read stages (or restrict to educators/children)
+      allow read, list: if isSignedIn();
+      
+      allow create: if isEducator()
+                    && isValidId(stageId)
+                    && isValidStage(incoming())
+                    && incoming().educatorId == request.auth.uid;
+                    
+      allow update: if isEducator()
+                    && resource.data.educatorId == request.auth.uid
+                    && incoming().educatorId == resource.data.educatorId // immutable
+                    && isValidStage(incoming())
+                    && incoming().diff(resource.data).affectedKeys().hasAny(['title', 'description', 'orderIndex']);
+                    
+      allow delete: if isEducator() && resource.data.educatorId == request.auth.uid;
+    }
+
+    // 4. Challenges Collection
+    match /challenges/{challengeId} {
+      function isValidChallenge(data) {
+        return data.stageId is string &&
+               data.type is string && data.type in ['translation', 'listening', 'vocabulary'] &&
+               data.prompt is string && data.prompt.size() <= 1000 &&
+               data.basePoints is number && data.basePoints >= 0 &&
+               (data.get('aiEstimatedCompletionTime', 0) is number) &&
+               (data.get('aiDifficulty', '') is string);
+      }
+
+      allow read, list: if isSignedIn();
+      
+      allow create: if isEducator()
+                    && isValidId(challengeId)
+                    && isValidChallenge(incoming())
+                    && exists(/databases/$(database)/documents/stages/$(incoming().stageId)); // Atomic guarantee validation
+                    
+      allow update: if isEducator()
+                    && isValidChallenge(incoming())
+                    && incoming().stageId == resource.data.stageId // immutable
+                    && incoming().diff(resource.data).affectedKeys().hasAny(['type', 'prompt', 'basePoints', 'aiEstimatedCompletionTime', 'aiDifficulty']);
+                    
+      allow delete: if isEducator() && exists(/databases/$(database)/documents/stages/$(resource.data.stageId)) && get(/databases/$(database)/documents/stages/$(resource.data.stageId)).data.educatorId == request.auth.uid;
+    }
+
+    // 5. Submissions Sub-Collection
+    match /children/{childId}/submissions/{submissionId} {
+      function isValidSubmission(data) {
+        return data.challengeId is string &&
+               data.stageId is string &&
+               data.status is string && data.status in ['pending_ai', 'pending_educator', 'approved', 'rejected'] &&
+               data.nativeAnswer is string && data.nativeAnswer.size() <= 2000 &&
+               (data.get('translatedAnswer', '') is string) &&
+               (data.get('aiSuggestedPoints', 0) is number) &&
+               (data.get('aiFeedback', '') is string) &&
+               (data.get('awardedPoints', 0) is number) &&
+               (data.get('educatorFeedback', '') is string);
+      }
+
+      allow read: if isSignedIn() && (
+                    childId == request.auth.uid ||
+                    (isEducator() && exists(/databases/$(database)/documents/children/$(childId)) && get(/databases/$(database)/documents/children/$(childId)).data.educatorId == request.auth.uid)
+                  );
+                  
+      allow list: if isSignedIn() && (
+                    childId == request.auth.uid ||
+                    (isEducator() && exists(/databases/$(database)/documents/children/$(childId)) && get(/databases/$(database)/documents/children/$(childId)).data.educatorId == request.auth.uid)
+                  );
+
+      allow create: if isSignedIn() 
+                    && childId == request.auth.uid
+                    && isValidId(submissionId)
+                    && isValidSubmission(incoming())
+                    && incoming().status == 'pending_ai'
+                    && !('translatedAnswer' in incoming()) // Child cannot provide AI answer
+                    && exists(/databases/$(database)/documents/challenges/$(incoming().challengeId));
+
+      allow update: if isSignedIn() && (
+                      // 1. Backend Server/AI logic updating with AI response (we'd use Admin SDK, so this rule is bypassed, but we leave it secure for clients)
+                      // 2. Educator approving/rejecting
+                      (
+                        isEducator() 
+                        && get(/databases/$(database)/documents/children/$(childId)).data.educatorId == request.auth.uid
+                        && isValidSubmission(incoming())
+                        && incoming().diff(resource.data).affectedKeys().hasAny(['status', 'awardedPoints', 'educatorFeedback'])
+                        && resource.data.status != 'approved' // Terminal state lock
+                      )
+                    );
+                    
+      allow delete: if isEducator() && exists(/databases/$(database)/documents/children/$(childId)) && get(/databases/$(database)/documents/children/$(childId)).data.educatorId == request.auth.uid;
+    }
+
+    // 6. Audit Logs
+    match /auditLogs/{logId} {
+      function isValidAuditLog(data) {
+        return data.actorId is string &&
+               data.actorRole is string &&
+               data.action is string &&
+               data.timestamp is timestamp &&
+               data.targetId is string;
+      }
+      allow read, list: if isEducator() && resource.data.actorId == request.auth.uid;
+      allow create: if isEducator() 
+                    && isValidAuditLog(incoming())
+                    && incoming().actorId == request.auth.uid;
+    }
+  }
+}
